@@ -17,7 +17,7 @@
       color: #222;
     }
     h1 { font-size: 1.5rem; margin-bottom: 16px; }
-    form { display: flex; gap: 8px; margin-bottom: 20px; }
+    form { display: flex; gap: 8px; margin-bottom: 14px; }
     input[type="text"] {
       flex: 1;
       padding: 10px;
@@ -33,6 +33,25 @@
       cursor: pointer;
     }
     button:hover { background: #1858bd; }
+    .btn-bloque {
+      width: 100%;
+      margin-bottom: 12px;
+    }
+    #btn-instalar {
+      display: none;
+      background: #0f766e;
+    }
+    #btn-instalar:hover { background: #115e59; }
+    #btn-notificaciones {
+      background: #374151;
+    }
+    #btn-notificaciones:hover { background: #1f2937; }
+    #estado-notif {
+      font-size: 0.9rem;
+      color: #4b5563;
+      margin-bottom: 16px;
+      min-height: 1.2em;
+    }
     ul { list-style: none; padding: 0; margin: 0; }
     li {
       display: flex;
@@ -75,13 +94,29 @@
     <button type="submit">Agregar</button>
   </form>
 
+  <button id="btn-instalar" class="btn-bloque" type="button">
+    Instalar aplicación
+  </button>
+
+  <button id="btn-notificaciones" class="btn-bloque" type="button">
+    Activar notificaciones
+  </button>
+
+  <div id="estado-notif"></div>
+
   <ul id="lista-tareas"></ul>
 
   <script>
     const CLAVE_STORAGE = "todo_demo_tareas_v1";
+    const SUPABASE_URL = "https://yvtzgonelydryjjvzgun.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_az-LjrrGN5X3qTEWzHKs7g_Op_0-H6f";
+    const VAPID_PUBLIC_KEY = "BC3vamQfimAaHnxkYpUS-iRJ2l3960uoDjjcfVJ7SdDY_pU508U7_o-WnZohekSEj5zuyJPtPCrl05Ku_cL0-JI";
+
     const form = document.getElementById("form-tarea");
     const input = document.getElementById("input-tarea");
     const lista = document.getElementById("lista-tareas");
+    const btnNotif = document.getElementById("btn-notificaciones");
+    const estadoNotif = document.getElementById("estado-notif");
 
     const tareasInicialesDemo = [
       { id: 1, texto: "Preparar esquema de pantalla principal", completada: false },
@@ -166,6 +201,109 @@
       agregarTarea(input.value);
       input.value = "";
       input.focus();
+    });
+
+    // Botón de instalación PWA
+    let eventoInstalacion = null;
+    const btnInstalar = document.getElementById("btn-instalar");
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      eventoInstalacion = e;
+      btnInstalar.style.display = "block";
+    });
+
+    btnInstalar.addEventListener("click", async () => {
+      if (!eventoInstalacion) return;
+      eventoInstalacion.prompt();
+      await eventoInstalacion.userChoice;
+      eventoInstalacion = null;
+      btnInstalar.style.display = "none";
+    });
+
+    window.addEventListener("appinstalled", () => {
+      eventoInstalacion = null;
+      btnInstalar.style.display = "none";
+    });
+
+    // Notificaciones Push + guardado en Supabase
+    function urlBase64ToUint8Array(base64String) {
+      const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+      const rawData = window.atob(base64);
+      return Uint8Array.from([...rawData].map((char) => char.charCodeAt(0)));
+    }
+
+    async function guardarSuscripcionEnSupabase(suscripcionJson) {
+      const endpoint = suscripcionJson.endpoint;
+      const p256dh = suscripcionJson.keys?.p256dh;
+      const auth = suscripcionJson.keys?.auth;
+
+      if (!endpoint || !p256dh || !auth) {
+        throw new Error("La suscripción no contiene las claves esperadas.");
+      }
+
+      const respuesta = await fetch(
+        `${SUPABASE_URL}/rest/v1/push_subscriptions?on_conflict=endpoint`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            Prefer: "resolution=merge-duplicates,return=minimal"
+          },
+          body: JSON.stringify([{ endpoint, p256dh, auth }])
+        }
+      );
+
+      if (!respuesta.ok) {
+        const detalle = await respuesta.text();
+        throw new Error(`Error al guardar en Supabase: ${respuesta.status} ${detalle}`);
+      }
+    }
+
+    async function activarNotificaciones() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+        estadoNotif.textContent = "Este navegador no soporta notificaciones push.";
+        return;
+      }
+
+      if (
+        SUPABASE_URL.startsWith("TU_") ||
+        SUPABASE_ANON_KEY.startsWith("TU_") ||
+        VAPID_PUBLIC_KEY.startsWith("PEGA_AQUI_")
+      ) {
+        estadoNotif.textContent = "Configura primero SUPABASE_URL, SUPABASE_ANON_KEY y VAPID_PUBLIC_KEY.";
+        return;
+      }
+
+      estadoNotif.textContent = "Solicitando permiso...";
+      const permiso = await Notification.requestPermission();
+      if (permiso !== "granted") {
+        estadoNotif.textContent = "Permiso no concedido.";
+        return;
+      }
+
+      const registro = await navigator.serviceWorker.ready;
+      let suscripcion = await registro.pushManager.getSubscription();
+
+      if (!suscripcion) {
+        suscripcion = await registro.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+        });
+      }
+
+      await guardarSuscripcionEnSupabase(suscripcion.toJSON());
+      estadoNotif.textContent = "Notificaciones activadas y suscripción registrada.";
+    }
+
+    btnNotif.addEventListener("click", () => {
+      activarNotificaciones().catch((err) => {
+        console.error(err);
+        estadoNotif.textContent = "No se pudo activar la suscripción push.";
+      });
     });
 
     renderizar();
